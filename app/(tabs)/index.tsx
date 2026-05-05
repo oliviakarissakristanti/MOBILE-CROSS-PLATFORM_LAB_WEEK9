@@ -60,7 +60,7 @@ export default function App() {
             onPress={handleMapPress}
           >
             {/* OpenStreetMap Tile */}
-            <UrlTile urlTemplate="https://tile.openstreetmap.org/{z}/{x}/{y}.png" maximumZ={19} />
+            <UrlTile urlTemplate="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" maximumZ={19} />
             
             {/* Marker */}
             <Marker
