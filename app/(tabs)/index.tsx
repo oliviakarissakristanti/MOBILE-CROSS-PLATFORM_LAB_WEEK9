@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from "react";
-import { Text, View, Button, Image, StyleSheet, Alert, ActivityIndicator, Dimensions } from "react-native";
+import { Text, View, Button, Image, StyleSheet, Alert, ActivityIndicator, Dimensions, Platform } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
 import * as FileSystem from "expo-file-system/legacy";
 import MapView, { Marker, Region, UrlTile } from "react-native-maps";
 import { decode } from "base64-arraybuffer";
 import { supabase } from "../../utils/supabase";
+import * as Notifications from 'expo-notifications';
+import Constants from 'expo-constants';
 
 type Coordinates = {
   latitude: number;
@@ -14,30 +16,115 @@ type Coordinates = {
 
 const { height } = Dimensions.get("window");
 
+// handler
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldPlaySound: true,
+    shouldSetBadge: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
+  }),
+});
+
+// kirim notif
+async function sendPushNotification(expoPushToken: string, title: string, body: string, lat: string, lng: string) {
+  const message = {
+    to: expoPushToken,
+    sound: 'default',
+    title: title,
+    body: body,
+    data: { latitude: lat, longitude: lng }, // Data Longitude & Latitude disisipkan di sini
+  };
+
+  await fetch('https://exp.host/--/api/v2/push/send', {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Accept-encoding': 'gzip, deflate',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(message),
+  });
+}
+
+function handleRegistrationError(errorMessage: string) {
+  alert(errorMessage);
+  throw new Error(errorMessage);
+}
+
+async function registerForPushNotificationsAsync() {
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync('default', {
+      name: 'default',
+      importance: Notifications.AndroidImportance.MAX,
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#FF231F7C',
+    });
+  }
+
+  const { status: existingStatus } = await Notifications.getPermissionsAsync();
+  let finalStatus = existingStatus;
+  
+  if (existingStatus !== 'granted') {
+    const { status } = await Notifications.requestPermissionsAsync();
+    finalStatus = status;
+  }
+  
+  if (finalStatus !== 'granted') {
+    handleRegistrationError('Permission not granted to get push token for push notification!');
+    return;
+  }
+
+  const projectId = Constants?.expoConfig?.extra?.eas?.projectId ?? Constants?.easConfig?.projectId;
+  if (!projectId) {
+    handleRegistrationError('Project ID not found');
+  }
+
+  try {
+    const pushTokenString = (
+      await Notifications.getExpoPushTokenAsync({
+        projectId,
+      })
+    ).data;
+    return pushTokenString;
+  } catch (e: unknown) {
+    handleRegistrationError(String(e));
+  }
+}
+
 export default function Index() {
   const [image, setImage] = useState<string | null>(null);
   const [location, setLocation] = useState<Coordinates | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  
+  // state notif
+  const [expoPushToken, setExpoPushToken] = useState('');
 
-  // Ambil Lokasi GPS
-  const getLocation = async () => {
-    const { status } = await Location.requestForegroundPermissionsAsync();
-    if (status !== "granted") {
-      Alert.alert("Permission denied", "Please allow location access.");
-      return;
-    }
-
-    const loc = await Location.getCurrentPositionAsync({
-      accuracy: Location.Accuracy.Balanced,
-    });
-    setLocation({
-      latitude: loc.coords.latitude,
-      longitude: loc.coords.longitude,
-    });
-  };
-
+  // gps
   useEffect(() => {
+    const getLocation = async () => {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== "granted") {
+        Alert.alert("Permission denied", "Please allow location access.");
+        return;
+      }
+
+      const loc = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      });
+      setLocation({
+        latitude: loc.coords.latitude,
+        longitude: loc.coords.longitude,
+      });
+    };
+
     getLocation();
+
+    // token notif
+    registerForPushNotificationsAsync()
+      .then((token) => setExpoPushToken(token ?? ''))
+      .catch((error: any) => setExpoPushToken(`${error}`));
+
   }, []);
 
   const openCamera = async () => {
@@ -49,7 +136,7 @@ export default function Index() {
 
     const result = await ImagePicker.launchCameraAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      quality: 0.5, // Kurangi kualitas agar upload lebih cepat
+      quality: 0.5,
     });
 
     if (!result.canceled) {
@@ -57,7 +144,7 @@ export default function Index() {
     }
   };
 
-  // Upload ke Supabase
+  // upload ke Supabase , trigger Notif
   const saveToSupabase = async () => {
     if (!image) {
       Alert.alert("Peringatan", "Silakan ambil gambar terlebih dahulu!");
@@ -77,6 +164,7 @@ export default function Index() {
 
       const fileName = `photo-${Date.now()}.jpeg`;
 
+      // upload gambar ke storage
       const { data: storageData, error: storageError } = await supabase.storage
         .from("camera")
         .upload(fileName, decode(base64), {
@@ -91,6 +179,7 @@ export default function Index() {
       
       const imageUrl = publicUrlData.publicUrl;
 
+      // insert data ke database
       const { error: dbError } = await supabase.from("photo").insert([
         {
           latitude: String(location.latitude),
@@ -101,10 +190,29 @@ export default function Index() {
 
       if (dbError) throw dbError;
 
+      // notif
+      await sendPushNotification(
+        expoPushToken, 
+        'Data Berhasil Disimpan! ✅', 
+        `Data dengan Latitude: ${location.latitude.toFixed(5)} & Longitude: ${location.longitude.toFixed(5)} berhasil masuk ke database.`,
+        String(location.latitude),
+        String(location.longitude)
+      );
+
       Alert.alert("Berhasil!", "Gambar dan Geolokasi berhasil disimpan ke Supabase.");
-      setImage(null); // Reset gambar setelah berhasil upload
+      setImage(null); 
     } catch (error: any) {
       console.error(error);
+      
+      // 4. KIRIM NOTIFIKASI GAGAL (Sesuai Tugas Modul 12)
+      await sendPushNotification(
+        expoPushToken, 
+        'Data Gagal Disimpan ❌', 
+        `Terjadi kesalahan saat menyimpan data lokasi (Lat: ${location.latitude.toFixed(5)}, Lng: ${location.longitude.toFixed(5)}).`,
+        String(location.latitude),
+        String(location.longitude)
+      );
+
       Alert.alert("Gagal Upload", error.message || "Terjadi kesalahan saat upload.");
     } finally {
       setIsUploading(false);
@@ -144,7 +252,6 @@ export default function Index() {
         </Text>
         
         <View style={styles.buttonRow}>
-          <Button title="Refresh Lokasi" onPress={getLocation} color="#6c757d" />
           <Button title="Buka Kamera" onPress={openCamera} />
         </View>
 
