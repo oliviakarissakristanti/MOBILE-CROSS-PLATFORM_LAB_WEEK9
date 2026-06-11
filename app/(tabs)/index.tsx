@@ -1,13 +1,27 @@
-import React, { useState, useEffect } from "react";
-import { Text, View, Button, Image, StyleSheet, Alert, ActivityIndicator, Dimensions, Platform } from "react-native";
+import { decode } from "base64-arraybuffer";
+import Constants from "expo-constants";
+import * as FileSystem from "expo-file-system/legacy";
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
-import * as FileSystem from "expo-file-system/legacy";
+import * as Notifications from "expo-notifications";
+import React, { useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Button,
+  Dimensions,
+  Image,
+  Platform,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import MapView, { Marker, Region, UrlTile } from "react-native-maps";
-import { decode } from "base64-arraybuffer";
 import { supabase } from "../../utils/supabase";
-import * as Notifications from 'expo-notifications';
-import Constants from 'expo-constants';
+
+// Import Redux Hooks & Actions
+import { useAppDispatch, useAppSelector } from "../../store/hooks";
+import { incrementFailed, incrementSuccess } from "../../store/uploadSlice";
 
 type Coordinates = {
   latitude: number;
@@ -16,7 +30,6 @@ type Coordinates = {
 
 const { height } = Dimensions.get("window");
 
-// handler
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldPlaySound: true,
@@ -26,22 +39,27 @@ Notifications.setNotificationHandler({
   }),
 });
 
-// kirim notif
-async function sendPushNotification(expoPushToken: string, title: string, body: string, lat: string, lng: string) {
+async function sendPushNotification(
+  expoPushToken: string,
+  title: string,
+  body: string,
+  lat: string,
+  lng: string,
+) {
   const message = {
     to: expoPushToken,
-    sound: 'default',
+    sound: "default",
     title: title,
     body: body,
-    data: { latitude: lat, longitude: lng }, // Data Longitude & Latitude disisipkan di sini
+    data: { latitude: lat, longitude: lng },
   };
 
-  await fetch('https://exp.host/--/api/v2/push/send', {
-    method: 'POST',
+  await fetch("https://exp.host/--/api/v2/push/send", {
+    method: "POST",
     headers: {
-      Accept: 'application/json',
-      'Accept-encoding': 'gzip, deflate',
-      'Content-Type': 'application/json',
+      Accept: "application/json",
+      "Accept-encoding": "gzip, deflate",
+      "Content-Type": "application/json",
     },
     body: JSON.stringify(message),
   });
@@ -53,31 +71,35 @@ function handleRegistrationError(errorMessage: string) {
 }
 
 async function registerForPushNotificationsAsync() {
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('default', {
-      name: 'default',
+  if (Platform.OS === "android") {
+    await Notifications.setNotificationChannelAsync("default", {
+      name: "default",
       importance: Notifications.AndroidImportance.MAX,
       vibrationPattern: [0, 250, 250, 250],
-      lightColor: '#FF231F7C',
+      lightColor: "#FF231F7C",
     });
   }
 
   const { status: existingStatus } = await Notifications.getPermissionsAsync();
   let finalStatus = existingStatus;
-  
-  if (existingStatus !== 'granted') {
+
+  if (existingStatus !== "granted") {
     const { status } = await Notifications.requestPermissionsAsync();
     finalStatus = status;
   }
-  
-  if (finalStatus !== 'granted') {
-    handleRegistrationError('Permission not granted to get push token for push notification!');
+
+  if (finalStatus !== "granted") {
+    handleRegistrationError(
+      "Permission not granted to get push token for push notification!",
+    );
     return;
   }
 
-  const projectId = Constants?.expoConfig?.extra?.eas?.projectId ?? Constants?.easConfig?.projectId;
+  const projectId =
+    Constants?.expoConfig?.extra?.eas?.projectId ??
+    Constants?.easConfig?.projectId;
   if (!projectId) {
-    handleRegistrationError('Project ID not found');
+    handleRegistrationError("Project ID not found");
   }
 
   try {
@@ -96,11 +118,12 @@ export default function Index() {
   const [image, setImage] = useState<string | null>(null);
   const [location, setLocation] = useState<Coordinates | null>(null);
   const [isUploading, setIsUploading] = useState(false);
-  
-  // state notif
-  const [expoPushToken, setExpoPushToken] = useState('');
+  const [expoPushToken, setExpoPushToken] = useState("");
 
-  // gps
+  // Redux Initialization
+  const dispatch = useAppDispatch();
+  const { successCount, failedCount } = useAppSelector((state) => state.upload);
+
   useEffect(() => {
     const getLocation = async () => {
       const { status } = await Location.requestForegroundPermissionsAsync();
@@ -120,11 +143,9 @@ export default function Index() {
 
     getLocation();
 
-    // token notif
     registerForPushNotificationsAsync()
-      .then((token) => setExpoPushToken(token ?? ''))
+      .then((token) => setExpoPushToken(token ?? ""))
       .catch((error: any) => setExpoPushToken(`${error}`));
-
   }, []);
 
   const openCamera = async () => {
@@ -144,14 +165,16 @@ export default function Index() {
     }
   };
 
-  // upload ke Supabase , trigger Notif
   const saveToSupabase = async () => {
     if (!image) {
       Alert.alert("Peringatan", "Silakan ambil gambar terlebih dahulu!");
       return;
     }
     if (!location) {
-      Alert.alert("Peringatan", "Lokasi belum ditemukan, silakan refresh lokasi!");
+      Alert.alert(
+        "Peringatan",
+        "Lokasi belum ditemukan, silakan refresh lokasi!",
+      );
       return;
     }
 
@@ -159,12 +182,11 @@ export default function Index() {
       setIsUploading(true);
 
       const base64 = await FileSystem.readAsStringAsync(image, {
-        encoding: 'base64',
+        encoding: "base64",
       });
 
       const fileName = `photo-${Date.now()}.jpeg`;
 
-      // upload gambar ke storage
       const { data: storageData, error: storageError } = await supabase.storage
         .from("camera")
         .upload(fileName, decode(base64), {
@@ -176,10 +198,9 @@ export default function Index() {
       const { data: publicUrlData } = supabase.storage
         .from("camera")
         .getPublicUrl(fileName);
-      
+
       const imageUrl = publicUrlData.publicUrl;
 
-      // insert data ke database
       const { error: dbError } = await supabase.from("photo").insert([
         {
           latitude: String(location.latitude),
@@ -190,30 +211,39 @@ export default function Index() {
 
       if (dbError) throw dbError;
 
-      // notif
+      // redux tambah state success
+      dispatch(incrementSuccess());
+
+      // kirim notif Menggunakan format status dari Redux
       await sendPushNotification(
-        expoPushToken, 
-        'Data Berhasil Disimpan! ✅', 
-        `Data dengan Latitude: ${location.latitude.toFixed(5)} & Longitude: ${location.longitude.toFixed(5)} berhasil masuk ke database.`,
+        expoPushToken,
+        "Supabase share: Sent files",
+        `${successCount + 1} successful, ${failedCount} unsuccessful.`,
         String(location.latitude),
-        String(location.longitude)
+        String(location.longitude),
       );
 
-      Alert.alert("Berhasil!", "Gambar dan Geolokasi berhasil disimpan ke Supabase.");
-      setImage(null); 
+      Alert.alert("Berhasil!", "Gambar berhasil disimpan.");
+      setImage(null);
     } catch (error: any) {
       console.error(error);
-      
-      // 4. KIRIM NOTIFIKASI GAGAL (Sesuai Tugas Modul 12)
+
+      // redux tambah state failed
+      dispatch(incrementFailed());
+
+      // kirim notif menggunakan format status gagal dari Redux
       await sendPushNotification(
-        expoPushToken, 
-        'Data Gagal Disimpan ❌', 
-        `Terjadi kesalahan saat menyimpan data lokasi (Lat: ${location.latitude.toFixed(5)}, Lng: ${location.longitude.toFixed(5)}).`,
+        expoPushToken,
+        "Supabase share: Failed files",
+        `${successCount} successful, ${failedCount + 1} unsuccessful.`,
         String(location.latitude),
-        String(location.longitude)
+        String(location.longitude),
       );
 
-      Alert.alert("Gagal Upload", error.message || "Terjadi kesalahan saat upload.");
+      Alert.alert(
+        "Gagal Upload",
+        error.message || "Terjadi kesalahan saat upload.",
+      );
     } finally {
       setIsUploading(false);
     }
@@ -230,27 +260,34 @@ export default function Index() {
 
   return (
     <View style={styles.container}>
-      {/* Map View */}
       <View style={styles.mapContainer}>
         {!location ? (
           <View style={styles.center}>
-             <ActivityIndicator size="large" />
-             <Text>Mencari lokasi...</Text>
+            <ActivityIndicator size="large" />
+            <Text>Mencari lokasi...</Text>
           </View>
         ) : (
           <MapView style={styles.map} initialRegion={region}>
-            <UrlTile urlTemplate="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" maximumZ={19} />
+            <UrlTile
+              urlTemplate="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+              maximumZ={19}
+            />
             <Marker coordinate={location} title="My Location" />
           </MapView>
         )}
       </View>
 
-      {/* Info & Controls */}
       <View style={styles.controlContainer}>
-        <Text style={styles.textData}>
-          Lat: {location?.latitude?.toFixed(5)} | Lng: {location?.longitude?.toFixed(5)}
+        {/* Tampilan Status Redux di Layar */}
+        <Text style={styles.statsText}>
+          ✅ {successCount} Success | ❌ {failedCount} Failed
         </Text>
-        
+
+        <Text style={styles.textData}>
+          Lat: {location?.latitude?.toFixed(5)} | Lng:{" "}
+          {location?.longitude?.toFixed(5)}
+        </Text>
+
         <View style={styles.buttonRow}>
           <Button title="Buka Kamera" onPress={openCamera} />
         </View>
@@ -259,9 +296,9 @@ export default function Index() {
           <View style={styles.previewContainer}>
             <Image source={{ uri: image }} style={styles.imagePreview} />
             <View style={{ marginTop: 10 }}>
-              <Button 
-                title={isUploading ? "Mengunggah..." : "Upload ke Supabase"} 
-                onPress={saveToSupabase} 
+              <Button
+                title={isUploading ? "Mengunggah..." : "Upload ke Supabase"}
+                onPress={saveToSupabase}
                 color="#28a745"
                 disabled={isUploading}
               />
@@ -276,7 +313,7 @@ export default function Index() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#fff',
+    backgroundColor: "#fff",
   },
   mapContainer: {
     height: height * 0.4,
@@ -294,6 +331,12 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 20,
     alignItems: "center",
+  },
+  statsText: {
+    fontWeight: "bold",
+    fontSize: 18,
+    color: "#007BFF",
+    marginBottom: 5,
   },
   textData: {
     fontWeight: "bold",
@@ -314,6 +357,6 @@ const styles = StyleSheet.create({
     height: 150,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#ddd',
+    borderColor: "#ddd",
   },
 });
